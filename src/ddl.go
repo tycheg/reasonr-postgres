@@ -397,6 +397,9 @@ func backfill(ctx context.Context, tx pgx.Tx, t *port.Table, hasSealed bool, ten
 
 func ensureIndex(ctx context.Context, tx pgx.Tx, model string, t *port.Table, ix *port.Index) error {
 	iname := indexName(t, ix)
+	if ix.Text {
+		return ensureTextIndex(ctx, tx, t, ix, iname)
+	}
 	want := append([]string{"tenant"}, ix.Columns...)
 	if !ix.Unique {
 		want = append(want, "id")
@@ -466,5 +469,28 @@ func ensureIndex(ctx context.Context, tx pgx.Tx, model string, t *port.Table, ix
 			t.Type, ix.Name, strings.Join(dups, "; "))}
 	}
 	_, err = tx.Exec(ctx, fmt.Sprintf("create unique index %s on %s (%s)", iname, tableName(t), strings.Join(cols, ", ")))
+	return err
+}
+
+// ensureTextIndex creates the GIN index of an @text index over its words
+// column (compiler plan 0026), replacing an index of the same name that is
+// not one.
+func ensureTextIndex(ctx context.Context, tx pgx.Tx, t *port.Table, ix *port.Index, iname string) error {
+	var def string
+	err := tx.QueryRow(ctx, `select pg_get_indexdef(c.oid) from pg_class c
+		join pg_namespace n on n.oid = c.relnamespace and n.nspname = current_schema()
+		where c.relname = $1 and c.relkind = 'i'`, iname).Scan(&def)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+	case err != nil:
+		return err
+	case strings.Contains(def, "USING gin") && strings.Contains(def, ix.Columns[0]):
+		return nil
+	default:
+		if _, err := tx.Exec(ctx, "drop index "+iname); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(ctx, fmt.Sprintf("create index %s on %s using gin (%s)", iname, tableName(t), textVector(ix.Columns[0])))
 	return err
 }

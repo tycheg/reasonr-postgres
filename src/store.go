@@ -86,7 +86,7 @@ func (s *Store) Pool() *pgxpool.Pool { return s.pool }
 
 // Capabilities: everything except full-text search.
 func (s *Store) Capabilities() port.Capabilities {
-	return port.Capabilities{Transactions: true, Unique: true, Conds: port.AllConds, SortDesc: true, Pages: true, Scan: true, Personal: true}
+	return port.Capabilities{Transactions: true, Unique: true, Conds: port.AllConds | port.TextConds, SortDesc: true, Pages: true, Scan: true, Personal: true}
 }
 
 // querier is a connection, a transaction or a pool.
@@ -266,12 +266,15 @@ func findSQL(tenant port.Tenant, q *port.Query) (string, []any, error) {
 var arrayTypes = [...]string{
 	port.ColInt: "bigint[]", port.ColFloat: "double precision[]", port.ColNumeric: "numeric[]", port.ColNanos: "numeric[]",
 	port.ColText: "text[]", port.ColBytes: "bytea[]", port.ColBool: "boolean[]", port.ColUUID: "uuid[]", port.ColOpaque: "bytea[]",
-	port.ColBlind: "bytea[]",
+	port.ColBlind: "bytea[]", port.ColWords: "text[]",
 }
 
 // condSQL turns a condition into SQL with the semantics of the engine's
 // matching: none equals only none, an order comparison with none is false.
 func condSQL(col string, kind port.ColumnKind, c port.Cond, arg func(any) string) string {
+	if c.Op == port.OpMatches {
+		return wordsSQL(col, c.Values, arg)
+	}
 	if c.Op == port.OpIn {
 		var ints []int64
 		var floats []float64
@@ -338,6 +341,26 @@ func condSQL(col string, kind port.ColumnKind, c port.Cond, arg func(any) string
 	op := map[port.CondOp]string{port.OpLt: "<", port.OpLe: "<=", port.OpGt: ">", port.OpGe: ">="}[c.Op]
 	return col + " " + op + " " + arg(p)
 }
+
+// wordsSQL is a word search over a words column (compiler plan 0026): each
+// word of the term begins a word of the column. The column holds the
+// engine's words joined by spaces, so the simple configuration splits it
+// into the same words, and the text index answers the prefix query.
+func wordsSQL(col string, words []port.Scalar, arg func(any) string) string {
+	var terms []string
+	for _, w := range words {
+		if s, ok := w.(string); ok && s != "" {
+			terms = append(terms, "'"+strings.ReplaceAll(s, "'", "''")+"':*")
+		}
+	}
+	if len(terms) == 0 {
+		return "true"
+	}
+	return textVector(col) + " @@ to_tsquery('simple', " + arg(strings.Join(terms, " & ")) + ")"
+}
+
+// textVector is the expression of a text index over a words column.
+func textVector(col string) string { return "to_tsvector('simple', coalesce(" + col + ", ''))" }
 
 func uuidText(u [16]byte) string {
 	const hex = "0123456789abcdef"

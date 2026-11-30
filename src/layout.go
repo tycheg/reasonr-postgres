@@ -20,14 +20,14 @@ import (
 var colTypes = [...]string{
 	port.ColInt: "bigint", port.ColFloat: "double precision", port.ColNumeric: "numeric", port.ColNanos: "numeric",
 	port.ColText: `text collate "C"`, port.ColBytes: "bytea", port.ColBool: "boolean", port.ColUUID: "uuid", port.ColOpaque: "bytea",
-	port.ColBlind: "bytea",
+	port.ColBlind: "bytea", port.ColWords: "text",
 }
 
 // infoTypes is the column type in information_schema by kind.
 var infoTypes = [...]string{
 	port.ColInt: "bigint", port.ColFloat: "double precision", port.ColNumeric: "numeric", port.ColNanos: "numeric",
 	port.ColText: "text", port.ColBytes: "bytea", port.ColBool: "boolean", port.ColUUID: "uuid", port.ColOpaque: "bytea",
-	port.ColBlind: "bytea",
+	port.ColBlind: "bytea", port.ColWords: "text",
 }
 
 // tableName: e_ for entities and actors, p_ for projections; the type name
