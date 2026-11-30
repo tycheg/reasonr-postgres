@@ -25,9 +25,10 @@ import (
 // PostgreSQL policies show a query only the rows of the tenant from
 // reasonr.tenant.
 type Store struct {
-	pool *pgxpool.Pool
-	rls  bool
-	log  *slog.Logger
+	plans port.Plans // how indexes are built (Options.Plans)
+	pool  *pgxpool.Pool
+	rls   bool
+	log   *slog.Logger
 
 	gapMu sync.Mutex
 	gaps  map[port.Position]uint64 // outbox gaps → the xid bound (effects.go)
@@ -60,6 +61,9 @@ type Options struct {
 	// otherwise — with a condition on the tenant column in every query.
 	RLS    bool
 	Logger *slog.Logger
+	// Plans choose how indexes are built (compiler plan 0026): btree by
+	// default, hash, brin; gin for text indexes.
+	Plans port.Plans
 }
 
 // New returns a store over a connection pool.
@@ -68,7 +72,7 @@ func New(pool *pgxpool.Pool, opts Options) *Store {
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Store{pool: pool, rls: opts.RLS, log: log, gaps: map[port.Position]uint64{}}
+	return &Store{pool: pool, rls: opts.RLS, log: log, plans: opts.Plans, gaps: map[port.Position]uint64{}}
 }
 
 // Close closes the connection pool.

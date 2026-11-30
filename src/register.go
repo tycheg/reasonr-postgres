@@ -19,8 +19,12 @@ import (
 //	  hub: { type: postgres }   # the main store's connections; or its own dsn
 func init() {
 	registry.RegisterStore("postgres", func(n *port.Node, d registry.Deps) (any, error) {
-		if err := n.Only("type", "dsn", "dsn_env", "tenancy", "max_conns"); err != nil {
+		if err := n.Only("type", "dsn", "dsn_env", "tenancy", "max_conns", "plans"); err != nil {
 			return nil, err
+		}
+		plans, err := port.ParsePlans(n)
+		if err != nil {
+			return nil, fmt.Errorf("postgres: %w", err)
 		}
 		pool, err := openPool(n)
 		if err != nil {
@@ -33,7 +37,7 @@ func init() {
 		if tenancy != "column" && tenancy != "rls" {
 			return nil, fmt.Errorf("postgres: tenancy %q is not supported (column, rls); schema and database are not implemented yet", tenancy)
 		}
-		return New(pool, Options{RLS: tenancy == "rls", Logger: d.Logger}), nil
+		return New(pool, Options{RLS: tenancy == "rls", Logger: d.Logger, Plans: plans}), nil
 	}, registry.PersonalData)
 	registry.RegisterHub("postgres", func(n *port.Node, d registry.Deps) (port.HubLink, error) {
 		if err := n.Only("type", "dsn", "dsn_env", "max_conns"); err != nil {

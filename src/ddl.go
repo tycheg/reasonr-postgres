@@ -313,7 +313,8 @@ create policy tenant_isolation on %[1]s
 		}
 	}
 	for i := range t.Indexes {
-		if err := ensureIndex(ctx, tx, l.Model, t, &t.Indexes[i]); err != nil {
+		plan, _ := s.plans.For(t, &t.Indexes[i])
+		if err := ensureIndex(ctx, tx, l.Model, t, &t.Indexes[i], plan); err != nil {
 			return err
 		}
 	}
@@ -395,34 +396,57 @@ func backfill(ctx context.Context, tx pgx.Tx, t *port.Table, hasSealed bool, ten
 	return nil
 }
 
-func ensureIndex(ctx context.Context, tx pgx.Tx, model string, t *port.Table, ix *port.Index) error {
+func ensureIndex(ctx context.Context, tx pgx.Tx, model string, t *port.Table, ix *port.Index, plan port.Plan) error {
 	iname := indexName(t, ix)
 	if ix.Text {
+		if plan.Using != "" && plan.Using != "gin" {
+			return &SchemaError{Model: model, Msg: fmt.Sprintf("index %s.%s: a text index is built using gin, not %s", t.Type, ix.Source, plan.Using)}
+		}
 		return ensureTextIndex(ctx, tx, t, ix, iname)
 	}
+	using := plan.Using
+	if using == "" {
+		using = "btree"
+	}
 	want := append([]string{"tenant"}, ix.Columns...)
-	if !ix.Unique {
+	if !ix.Unique && using == "btree" {
 		want = append(want, "id")
+	}
+	switch {
+	case using != "btree" && using != "hash" && using != "brin":
+		return &SchemaError{Model: model, Msg: fmt.Sprintf("index %s.%s: plan using %s is not supported (btree, hash, brin)", t.Type, ix.Source, using)}
+	case using != "btree" && ix.Unique:
+		return &SchemaError{Model: model, Msg: fmt.Sprintf("index %s.%s: a unique index is built using btree, not %s", t.Type, ix.Source, using)}
+	case using == "hash" && len(ix.Columns) != 1:
+		return &SchemaError{Model: model, Msg: fmt.Sprintf("index %s.%s: a hash index has one key", t.Type, ix.Source)}
+	case using == "hash":
+		want = ix.Columns // a hash index has one column; the tenant condition filters its matches
 	}
 	// The columns of an existing index: for a field renamed with was, the key
 	// is in a new column, and the index with the same name is recreated.
 	var have []string
-	err := tx.QueryRow(ctx, `select array_agg(a.attname::text order by k.ord) from pg_class c
+	var method *string
+	err := tx.QueryRow(ctx, `select array_agg(a.attname::text order by k.ord), min(am.amname::text) from pg_class c
 		join pg_namespace n on n.oid = c.relnamespace and n.nspname = current_schema()
+		join pg_am am on am.oid = c.relam
 		join pg_index i on i.indexrelid = c.oid
 		cross join unnest(i.indkey) with ordinality k(attnum, ord)
 		join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum
-		where c.relname = $1`, iname).Scan(&have)
+		where c.relname = $1`, iname).Scan(&have, &method)
 	if err != nil {
 		return err
 	}
-	if slices.Equal(have, want) {
+	if slices.Equal(have, want) && method != nil && *method == using {
 		return nil
 	}
 	if have != nil {
 		if _, err := tx.Exec(ctx, "drop index "+iname); err != nil {
 			return err
 		}
+	}
+	if using != "btree" {
+		_, err := tx.Exec(ctx, fmt.Sprintf("create index %s on %s using %s (%s)", iname, tableName(t), using, strings.Join(want, ", ")))
+		return err
 	}
 	cols := []string{"tenant"}
 	for i, c := range ix.Columns {
