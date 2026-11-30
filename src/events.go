@@ -61,3 +61,38 @@ func (s *Store) ReadEvents(ctx context.Context, after, upto port.Position, limit
 	}
 	return out, rows.Err()
 }
+
+var _ port.EventHistory = (*Store)(nil)
+
+// History reads the events of one entity newest first (port.EventHistory)
+// by the index ev_events_entity.
+func (s *Store) History(ctx context.Context, tenant port.Tenant, typ string, id []byte, before port.HistoryCursor, limit int) ([]port.EventRecord, error) {
+	q := `select position, seq, name, args::text, at from ev_events
+		where tenant = $1 and entity_type = $2 and entity_id = $3::jsonb`
+	args := []any{string(tenant), typ, string(id)}
+	if before.Position != 0 {
+		q += ` and (position, seq) < ($4, $5)`
+		args = append(args, int64(before.Position), before.Seq)
+	}
+	q += ` order by position desc, seq desc limit ` + strconv.Itoa(limit)
+	rows, err := s.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []port.EventRecord
+	for rows.Next() {
+		var (
+			pos       int64
+			seq       int
+			name, arg string
+			at        time.Time
+		)
+		if err := rows.Scan(&pos, &seq, &name, &arg, &at); err != nil {
+			return nil, err
+		}
+		out = append(out, port.EventRecord{Tenant: tenant, Position: port.Position(pos), Seq: seq,
+			Type: typ, ID: id, Name: name, Args: []byte(arg), At: at.UTC()})
+	}
+	return out, rows.Err()
+}
